@@ -1,4 +1,4 @@
-# FitTrack AI — Web App (v1.1.0)
+# FitTrack AI — Web App (v1.2.0)
 
 AI-powered health & fitness tracking built around **Bangladeshi food**:
 calories, weight, activity, water, sleep and habits, with a photo food
@@ -11,10 +11,19 @@ scanner and a rule-based coach.
 | | Demo mode (default) | Supabase mode |
 |---|---|---|
 | Setup | None | Create a free Supabase project + set 2 env vars |
-| Accounts | No login | Email/password sign-up & sign-in |
+| Accounts | Login screen first, then “Continue in demo mode” (no password, clearly labelled — accounts need Supabase) | Email/password login & sign-up, forgot password |
 | Data | Saved in the visitor's browser (localStorage) | Synced per user to PostgreSQL, protected by row-level security |
 | Scanner | Photo preview + manual item confirmation | + AI analysis via Edge Function (needs vision API key) |
 | Best for | Sharing a link today, personal use | Real multi-user product |
+
+**Entry flow (v1.2):** opening the app shows **1) Login** (or continue in
+demo mode) → **2) Health profile** (name, age, gender, height, current
+weight, target weight, waist, activity, goal — with live BMI/BMR/TDEE/
+calorie-target preview and validation) → **3) Enter app**. Returning users
+go straight in. Every section has its own page and shareable hash link:
+`#/home`, `#/scanner`, `#/diary`, `#/activity`, `#/progress`, `#/coach`,
+`#/profile` (refresh/back-button safe; deep links route through login +
+setup first). Log out / exit demo from Profile without deleting data.
 
 The app detects the mode automatically: if `NEXT_PUBLIC_SUPABASE_URL` and
 `NEXT_PUBLIC_SUPABASE_ANON_KEY` are set, it's in Supabase mode; otherwise
@@ -30,7 +39,7 @@ npm run dev        # http://localhost:3000
 Production build + quality checks:
 
 ```bash
-npm test           # unit tests (health/nutrition maths)
+npm test           # unit tests (health maths + entry flow/routing)
 npm run typecheck
 npm run lint
 npm run build
@@ -101,15 +110,20 @@ supabase secrets set VISION_AI_MODEL=gpt-4o-mini
 Until this is set up, the scanner still works with manual item confirmation —
 it never fakes AI recognition.
 
-## Features (v1.1.0 — see `docs/REQUIREMENTS_REVIEW.md` for the PRD audit)
+## Features (v1.2.0 — see `docs/REQUIREMENTS_REVIEW.md` for the PRD audit)
 
+- **Entry flow** — login → health profile → app, hash-routed pages,
+  logout/exit-demo, returning-user fast entry
 - **Onboarding/profile** — BMI, BMR (Mifflin-St Jeor), TDEE, safe calorie &
   macro targets, goal timeline (all labelled as estimates)
 - **Dashboard** — calorie ring, macro bars, steps, water, habits, daily tip
 - **Food diary** — 6 meal categories, searchable 49-item Bangladeshi food
   database, servings/grams portions, edit/delete, daily totals
-- **Scanner** — meal photo, AI suggestions with confidence (Supabase mode),
-  uncertainty range, portion guidance, confirm-before-save
+- **Scanner** — dedicated page with big photo upload/camera area,
+  AI-integration status panel (connected / sign-in needed / demo setup
+  steps), “Analyze with AI” with consent gate, AI suggestions with
+  confidence (Supabase mode), macros, uncertainty range, flags,
+  alternatives, confirm-before-save; manual confirmation in demo mode
 - **Activity** — steps/walking, exercise log, water tracker, sleep log,
   habits with streaks
 - **Progress** — weight/waist logging, SVG trend chart, weekly report
@@ -135,6 +149,7 @@ app/privacy|terms   Privacy policy + terms/medical disclaimer
 app/auth/callback   Email confirmation + password-recovery handler
 app/manifest.ts     PWA manifest (service worker: public/sw.js)
 lib/calc.mjs        Pure health/nutrition maths (unit-tested, tests/calc.test.mjs)
+lib/entry.mjs       Entry state machine + hash routing + AI status (tests/entry.test.mjs)
 lib/features.ts     Meal plan, grocery, workout, recipes, coach Q&A, i18n (EN/বাংলা)
 app/globals.css     Hand-rolled CSS design system (mobile-first, no UI library)
 lib/types.ts        Domain types + app state shape

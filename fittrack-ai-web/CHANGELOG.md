@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.2.0 — Entry flow & navigation fix (live feedback)
+- Root cause fixed: onboarding rendered whenever no profile existed,
+  regardless of the selected tab, so Scanner/Diary/etc. appeared broken
+  and only the homepage showed. Nav is now hidden during entry steps and
+  every section loads its own page with its own heading.
+- Entry state machine (`lib/entry.mjs`, unit-tested): **Login** (Supabase
+  email/password + sign-up + forgot password; demo deployments show a
+  clearly labelled “Continue in demo mode” instead of fake auth) →
+  **Health profile** (height/current/target weight etc., inline
+  validation, live BMI/BMR/TDEE/calorie preview, step indicator) →
+  **Enter app**. Returning users go straight in; existing v1.1 demo
+  profiles are migrated; logout/exit-demo returns to login without
+  deleting data.
+- Hash routing `#/home` `#/scanner` `#/diary` `#/activity` `#/progress`
+  `#/coach` `#/profile`: refresh, back button and shared links land on
+  the right page; deep links before entry route through login → setup →
+  intended page. Document title follows the page.
+- Scanner is now a dedicated AI page: integration status panel
+  (connected / sign-in needed / demo with setup steps), large
+  upload/camera dropzone, always-visible “Analyze with AI” with consent
+  gate, per-item macros/flags/alternatives/confidence, uncertainty
+  range, meal selector, save to diary, graceful AI-error fallback.
+- Store exposes auth/remote readiness so signed-in returning users see a
+  brief loading state instead of a login/homepage flash.
+- Tests: 17 unit tests (7 new entry/routing/validation/AI-status tests).
+
 ## 1.1.0 — Complete web app
 - Audit: `docs/REQUIREMENTS_REVIEW.md` (PRD requirement-by-requirement matrix).
 - Diary: custom foods, favourites + recent foods, high-oil/high-sugar flags with lighter alternatives.

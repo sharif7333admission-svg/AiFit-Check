@@ -12,6 +12,10 @@ interface Store {
   setState: (updater: (s: AppState) => AppState) => void;
   replaceState: (s: AppState) => void;
   ready: boolean;
+  /** False until the Supabase session check resolves (true in demo). */
+  authReady: boolean;
+  /** False while a signed-in user's cloud data is still loading. */
+  remoteReady: boolean;
   mode: "demo" | "supabase";
   userEmail: string | null;
   syncStatus: string;
@@ -32,6 +36,8 @@ export const useStore = () => {
 export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [state, setStateRaw] = useState<AppState>(EMPTY_STATE);
   const [ready, setReady] = useState(false);
+  const [authReady, setAuthReady] = useState(!supabaseConfigured);
+  const [remoteReady, setRemoteReady] = useState(true);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [userId, setUserId] = useState<string | null>(null);
   const [syncStatus, setSyncStatus] = useState(
@@ -65,11 +71,13 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     sb.auth.getSession().then(({ data }) => {
       setUserId(data.session?.user.id ?? null);
       setUserEmail(data.session?.user.email ?? null);
-    });
+      setAuthReady(true);
+    }).catch(() => setAuthReady(true));
     const { data: sub } = sb.auth.onAuthStateChange((_e, session) => {
       setUserId(session?.user.id ?? null);
       setUserEmail(session?.user.email ?? null);
-      if (!session) { pulledFor.current = null; setSyncStatus("Sign in to sync"); }
+      setAuthReady(true);
+      if (!session) { pulledFor.current = null; setRemoteReady(true); setSyncStatus("Sign in to sync"); }
     });
     return () => sub.subscription.unsubscribe();
   }, []);
@@ -79,6 +87,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     const sb = getSupabase();
     if (!sb || !userId || pulledFor.current === userId) return;
     pulledFor.current = userId;
+    setRemoteReady(false);
     setSyncStatus("Loading your data…");
     pullState(sb, userId)
       .then((remote) => {
@@ -91,7 +100,8 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         });
         setSyncStatus("Synced with Supabase");
       })
-      .catch(() => setSyncStatus("Sync failed — working locally"));
+      .catch(() => setSyncStatus("Sync failed — working locally"))
+      .finally(() => setRemoteReady(true));
   }, [userId]);
 
   // Debounced push on change when signed in.
@@ -109,7 +119,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   }, [state, userId]);
 
   const store: Store = {
-    state, ready,
+    state, ready, authReady, remoteReady,
     mode: supabaseConfigured ? "supabase" : "demo",
     userEmail, syncStatus,
     setState: (updater) => setStateRaw((s) => updater(s)),

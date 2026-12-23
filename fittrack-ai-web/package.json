@@ -1,12 +1,12 @@
 {
   "name": "fittrack-ai-web",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "scripts": {
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "node --test tests/calc.test.mjs",
+    "test": "node --test tests/calc.test.mjs tests/entry.test.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "next lint"
   },

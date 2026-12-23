@@ -4,14 +4,15 @@ Audit of v1.0.0 against PRD v1.0, verified by reading the code
 (`app/page.tsx`, `lib/{types,health,foods,store,sync,sample}.ts(x)`,
 `supabase/migrations/0001_init.sql`, `supabase/seed.sql`,
 `supabase/functions/analyze-food-photo/index.ts`) — not by trusting the README.
-**Before** = v1.0.0 as found. **After** = v1.1.0 (this release).
+**Before** = v1.0.0 as found. **After** = v1.1.0; **v1.2.0** adds the
+entry-flow/navigation rows 54–57 below (live-user feedback fix).
 Status: ✅ Done · 🟡 Partial · ❌ Missing · 🔮 Future phase (external service/hardware).
 
 ## Matrix
 
 | # | PRD requirement | Before | After | Evidence / notes |
 |---|---|---|---|---|
-| 1 | Registration/login | ✅ | ✅ | Supabase email/password (`lib/store.tsx`, AuthBox); demo mode needs none |
+| 1 | Registration/login | ✅ | ✅ | v1.2: login-first entry screen (`LoginScreen`); Supabase email/password + forgot password; demo mode = labelled “Continue in demo mode”, no fake auth |
 | 2 | Password reset + auth callback | ❌ | ✅ | `resetPassword` in store, `/auth/callback` page (recovery + confirmation) |
 | 3 | Profile fields (age/gender/height/weight/target/waist/activity/diet/allergies/goal) | ✅ | ✅ | `ProfileForm` in `app/page.tsx` |
 | 4 | BMI/BMR/TDEE/calorie target/timeline, estimates labelled | ✅ | ✅ | `lib/calc.mjs` (was `health.ts`), unit-tested, safe floor |
@@ -64,6 +65,10 @@ Status: ✅ Done · 🟡 Partial · ❌ Missing · 🔮 Future phase (external s
 | 51 | Family profiles | 🔮 | 🔮 | Schema is per-user; needs household model + invites |
 | 52 | Conversational LLM coach | 🔮 | 🔮 | Rule/keyword coach shipped; LLM needs provider key + guardrails |
 | 53 | Recipe generation / meal-prep planning | 🟡 | 🟡 | Curated Bangladeshi recipes + meal plan shipped; generated recipes = LLM phase |
+| 54 | Entry flow: login → health profile → enter app | ❌ | ✅ | v1.2 `lib/entry.mjs` state machine + `LoginScreen`/`SetupScreen`, step indicator, validated health fields, returning users skip to app, logout/exit-demo keeps data |
+| 55 | Navigation: each section loads its own page | 🟡 | ✅ | v1.2 root-cause fix: onboarding no longer overrides every view; nav hidden during login/setup; each page has its own heading |
+| 56 | Hash routing / deep links / refresh / back button | ❌ | ✅ | v1.2 `#/home`…`#/profile`, synced both ways, deep links route through login→setup→intended page |
+| 57 | Scanner page shows AI integration status | 🟡 | ✅ | v1.2 status panel: connected / sign-in needed / demo setup steps; big upload area, Analyze-with-AI + consent, manual fallback, never fakes recognition |
 
 ## Counts (rows 1–46, excluding future-phase 47–53)
 

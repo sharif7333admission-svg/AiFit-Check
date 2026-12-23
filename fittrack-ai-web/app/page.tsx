@@ -1,10 +1,11 @@
 "use client";
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { FOODS, type Food } from "@/lib/foods";
 import { ACTIVITY_LEVELS, EXERCISE_TYPES, GOALS, assess } from "@/lib/health";
 import { sampleState } from "@/lib/sample";
 import { useStore } from "@/lib/store";
 import { getSupabase } from "@/lib/supabase";
+import { aiStatus, entryStep, hashForView, isProfileComplete, parseHashRoute, validateProfile, type View } from "@/lib/entry.mjs";
 import type { AppState, FoodEntry, Meal, Profile } from "@/lib/types";
 import { EMPTY_STATE, MEALS, normalizeState, today, uid } from "@/lib/types";
 import {
@@ -13,7 +14,6 @@ import {
   t as tr, toCsv, totalsFor, workoutPlan,
 } from "@/lib/features";
 
-type View = "home" | "scanner" | "diary" | "activity" | "progress" | "coach" | "profile";
 const NAV: { id: View; label: string; icon: string }[] = [
   { id: "home", label: "Home", icon: "⌂" },
   { id: "scanner", label: "Scanner", icon: "◎" },
@@ -50,22 +50,102 @@ function Bar({ value, target, label, unit }: { value: number; target: number; la
   );
 }
 
+const ENTRY_KEY = "fittrack-ai-entry-v1";
+interface EntryRecord { entered: boolean; demoName: string; demoEmail: string }
+
 export default function Page() {
-  const { state, ready, mode, syncStatus, setState } = useStore();
+  const { state, ready, authReady, remoteReady, mode, syncStatus, setState, userEmail, signOut } = useStore();
   const lang = state.settings.language;
   const [view, setView] = useState<View>("home");
-  if (!ready) return <main className="wrap"><p>Loading FitTrack AI…</p></main>;
+  const [entry, setEntry] = useState<EntryRecord>({ entered: false, demoName: "", demoEmail: "" });
+  const [entryReady, setEntryReady] = useState(false);
+  const signedIn = Boolean(userEmail);
+  const step = entryStep({ entered: entry.entered, signedIn, profile: state.profile });
+  const loading = !ready || !authReady || !entryReady || (signedIn && !remoteReady);
+
+  const saveEntry = (next: EntryRecord) => {
+    setEntry(next);
+    try { localStorage.setItem(ENTRY_KEY, JSON.stringify(next)); } catch { /* private mode */ }
+  };
+
+  // Restore entry state. Migration: existing users who already saved a
+  // health profile (v1.1 demo) enter the app directly; an explicit
+  // exit/login record is respected so "exit demo" returns to login.
+  useEffect(() => {
+    if (!ready || entryReady) return;
+    let record: EntryRecord | null = null;
+    try {
+      const raw = localStorage.getItem(ENTRY_KEY);
+      if (raw) record = JSON.parse(raw) as EntryRecord;
+    } catch { /* corrupted -> treat as new */ }
+    if (record && typeof record.entered === "boolean") {
+      setEntry({ entered: record.entered, demoName: record.demoName ?? "", demoEmail: record.demoEmail ?? "" });
+    } else if (isProfileComplete(state.profile)) {
+      saveEntry({ entered: true, demoName: state.profile?.name ?? "", demoEmail: "" });
+    }
+    setEntryReady(true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ready, entryReady]);
+
+  // A real Supabase sign-in counts as entering the app.
+  useEffect(() => {
+    if (signedIn && entryReady && !entry.entered)
+      saveEntry({ ...entry, entered: true });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signedIn, entryReady]);
+
+  // Hash routing (#/home, #/scanner, ...): deep links, refresh and the
+  // back button land on the right page; before entry the intended
+  // page is remembered and opened after login + health setup.
+  useEffect(() => {
+    const fromHash = () => {
+      const v = parseHashRoute(window.location.hash);
+      if (v) { setView(v); window.scrollTo({ top: 0 }); }
+    };
+    fromHash();
+    window.addEventListener("hashchange", fromHash);
+    return () => window.removeEventListener("hashchange", fromHash);
+  }, []);
+
+  const go = (v: View) => {
+    setView(v);
+    if (window.location.hash !== hashForView(v)) window.location.hash = hashForView(v);
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  };
+
+  useEffect(() => {
+    const titles: Record<string, string> = {
+      login: "Login", setup: "Health profile", home: "Home", scanner: "Food scanner",
+      diary: "Food diary", activity: "Activity", progress: "Progress",
+      coach: "Coach", profile: "Profile",
+    };
+    document.title = `${titles[step === "app" ? view : step]} · FitTrack AI`;
+  }, [step, view]);
+
+  const enterDemo = (demoName: string, demoEmail: string) =>
+    saveEntry({ entered: true, demoName, demoEmail });
+  const exitToLogin = async () => {
+    saveEntry({ ...entry, entered: false });
+    if (signedIn) await signOut();
+    setView("home");
+    if (window.location.hash !== "#/home") window.location.hash = "#/home";
+    window.scrollTo({ top: 0 });
+  };
+
   return (
     <>
       <header className="topbar">
         <div className="topbar-in">
           <div className="logo">FitTrack <span>AI</span></div>
-          <nav className="topnav" aria-label="Main">
-            {NAV.map((n) => (
-              <button key={n.id} className={view === n.id ? "active" : ""}
-                onClick={() => setView(n.id)}>{tr(lang, n.id)}</button>
-            ))}
-          </nav>
+          {step === "app" && !loading && (
+            <nav className="topnav" aria-label="Main">
+              {NAV.map((n) => (
+                <button key={n.id} className={view === n.id ? "active" : ""}
+                  aria-current={view === n.id ? "page" : undefined}
+                  onClick={() => go(n.id)}>{tr(lang, n.id)}</button>
+              ))}
+            </nav>
+          )}
           <button className="btn ghost small" aria-label="Switch language / ভাষা বদলান"
             onClick={() => setState((st) => ({ ...st, settings: { ...st.settings, language: lang === "en" ? "bn" : "en" } }))}>
             {lang === "en" ? "বাংলা" : "English"}</button>
@@ -75,119 +155,232 @@ export default function Page() {
         </div>
       </header>
       <main className="wrap">
-        {!state.profile ? (
-          <Landing />
-        ) : view === "home" ? <Dashboard go={setView} />
+        {loading ? <EntryLoading />
+        : step === "login" ? (
+          <LoginScreen entry={entry} onEnterDemo={enterDemo}
+            onAuthenticated={() => saveEntry({ ...entry, entered: true })} />
+        ) : step === "setup" ? (
+          <SetupScreen demoName={entry.demoName} onExit={exitToLogin}
+            onDone={() => go(view)} />
+        ) : view === "home" ? <Dashboard go={go} />
         : view === "diary" ? <Diary />
-        : view === "scanner" ? <Scanner go={setView} />
+        : view === "scanner" ? <Scanner go={go} />
         : view === "activity" ? <Activity />
         : view === "progress" ? <Progress />
         : view === "coach" ? <Coach />
-        : <ProfilePage />}
+        : <ProfilePage onExit={exitToLogin} />}
         <footer className="muted" style={{ textAlign: "center", marginTop: "2rem" }}>
           <a href="/privacy">Privacy</a> · <a href="/terms">Terms &amp; medical disclaimer</a>
           <br />Estimates only — not medical advice.
         </footer>
       </main>
-      <nav className="bottomnav" aria-label="Main">
-        {NAV.map((n) => (
-          <button key={n.id} className={view === n.id ? "active" : ""}
-            onClick={() => setView(n.id)} aria-label={n.label}>
-            <span className="ic" aria-hidden>{n.icon}</span>{tr(lang, n.id)}
-          </button>
-        ))}
-      </nav>
+      {step === "app" && !loading && (
+        <nav className="bottomnav" aria-label="Main">
+          {NAV.map((n) => (
+            <button key={n.id} className={view === n.id ? "active" : ""}
+              aria-current={view === n.id ? "page" : undefined}
+              onClick={() => go(n.id)} aria-label={n.label}>
+              <span className="ic" aria-hidden>{n.icon}</span>{tr(lang, n.id)}
+            </button>
+          ))}
+        </nav>
+      )}
     </>
   );
 }
 
-function AuthBox() {
-  const { mode, userEmail, signIn, signUp, signOut, syncStatus, resetPassword } = useStore();
-  const [email, setEmail] = useState("");
+function StepIndicator({ current }: { current: 1 | 2 | 3 }) {
+  const steps = ["Login", "Health profile", "Enter app"];
+  return (
+    <ol className="steps" aria-label="Getting started">
+      {steps.map((label, i) => (
+        <li key={label} className={i + 1 === current ? "active" : i + 1 < current ? "done" : ""}
+          aria-current={i + 1 === current ? "step" : undefined}>
+          <span className="step-dot">{i + 1 < current ? "✓" : i + 1}</span> {label}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+function EntryLoading() {
+  return (
+    <section className="entry-shell" aria-busy="true">
+      <div className="hero">
+        <h1>FitTrack AI</h1>
+        <p>Track your food. Understand your body.</p>
+      </div>
+      <StepIndicator current={1} />
+      <div className="card" role="status">
+        <h2>Welcome to FitTrack AI</h2>
+        <p className="muted">Loading your login and health profile…</p>
+      </div>
+    </section>
+  );
+}
+
+function LoginScreen({ entry, onEnterDemo, onAuthenticated }:
+  { entry: EntryRecord; onEnterDemo: (name: string, email: string) => void;
+    onAuthenticated: () => void }) {
+  const { state, mode, signIn, signUp, resetPassword, replaceState } = useStore();
+  const [tab, setTab] = useState<"signin" | "signup">("signin");
+  const [name, setName] = useState(entry.demoName || state.profile?.name || "");
+  const [email, setEmail] = useState(entry.demoEmail);
   const [password, setPassword] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  if (mode === "demo") {
-    return (
-      <div className="notice">
-        <strong>Demo mode — data saved in this browser.</strong> No account needed.
-        Connect Supabase (see README) to enable sign-in and sync across devices.
-      </div>
-    );
-  }
-  if (userEmail) {
-    return (
-      <div className="card spread">
-        <span>Signed in as <strong>{userEmail}</strong><br />
-          <span className="muted">{syncStatus}</span></span>
-        <button className="btn secondary small" onClick={() => signOut()}>Sign out</button>
-      </div>
-    );
-  }
-  const act = async (fn: typeof signIn) => {
-    setBusy(true); setMsg(await fn(email, password)); setBusy(false);
+  const demo = mode === "demo";
+  const returning = isProfileComplete(state.profile);
+
+  const submitAuth = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErr(null); setMsg(null);
+    if (!/^\S+@\S+\.\S+$/.test(email)) { setErr("Please enter a valid email address."); return; }
+    if (password.length < 6) { setErr("Password must be at least 6 characters."); return; }
+    setBusy(true);
+    const result = tab === "signin" ? await signIn(email, password) : await signUp(email, password);
+    setBusy(false);
+    if (!result) { onAuthenticated(); return; }
+    // signUp may succeed but need email confirmation (message, not error)
+    if (/check your email/i.test(result)) setMsg(result); else setErr(result);
   };
+  const forgot = async () => {
+    setErr(null); setMsg(null);
+    if (!/^\S+@\S+\.\S+$/.test(email)) { setErr("Enter your email above first, then tap Forgot password."); return; }
+    setBusy(true); const result = await resetPassword(email); setBusy(false);
+    if (result && /sent/i.test(result)) setMsg(result); else setErr(result);
+  };
+
   return (
-    <div className="card">
-      <h2>Sign in to sync</h2>
-      <p className="muted">Your health data is private to your account (row-level security).</p>
-      <div className="form-grid">
-        <div><label htmlFor="email">Email</label>
-          <input id="email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} /></div>
-        <div><label htmlFor="password">Password</label>
-          <input id="password" type="password" value={password} onChange={(e) => setPassword(e.target.value)} /></div>
+    <section className="entry-shell">
+      <div className="grid entry-grid">
+        <div className="hero" style={{ marginBottom: 0 }}>
+          <h1>Track your food.<br />Understand your body.</h1>
+          <p>FitTrack AI helps you manage calories, weight, activity, water, sleep
+            and habits — built around Bangladeshi food, from rui fish curry and dal
+            to khichuri and tok doi.</p>
+          <div>
+            <span className="chip">49 Bangladeshi foods</span>
+            <span className="chip">📷 AI photo food scanner</span>
+            <span className="chip">Weight &amp; waist trends</span>
+            <span className="chip">Daily coach tips</span>
+          </div>
+          <p style={{ marginBottom: 0 }}>
+            {demo
+              ? "You're in demo mode: explore everything now, your data stays in this browser."
+              : "Sign in to sync your health data securely across devices."}
+          </p>
+        </div>
+
+        <div className="card auth-card">
+          <StepIndicator current={1} />
+          <h2>{returning ? `Welcome back${name ? `, ${name.split(" ")[0]}` : ""}` : "Login to FitTrack AI"}</h2>
+
+          <div className="tabs" role="tablist" aria-label="Login or sign up">
+            <button role="tab" aria-selected={tab === "signin"}
+              className={tab === "signin" ? "active" : ""} onClick={() => setTab("signin")}>Login</button>
+            <button role="tab" aria-selected={tab === "signup"}
+              className={tab === "signup" ? "active" : ""} onClick={() => setTab("signup")}>Sign up</button>
+          </div>
+
+          {demo && (
+            <div className="notice" style={{ marginTop: ".8rem" }}>
+              <strong>Demo mode — accounts are not connected yet.</strong> Real
+              email/password login switches on when Supabase is connected
+              (see <code>docs/DEPLOYMENT.md</code>). Until then, continue in
+              demo mode below — no password needed, and nothing is faked:
+              your data is saved only in this browser.
+            </div>
+          )}
+
+          <form onSubmit={demo ? (e) => { e.preventDefault(); onEnterDemo(name.trim(), email.trim()); } : submitAuth}>
+            <div style={{ display: "grid", gap: ".7rem" }}>
+              <div><label htmlFor="login-name">Your name{demo ? " (for demo profile)" : ""}</label>
+                <input id="login-name" autoComplete="name" value={name}
+                  onChange={(e) => setName(e.target.value)} placeholder="e.g. Shariful" /></div>
+              <div><label htmlFor="login-email">Email{demo ? " (optional, demo only)" : ""}</label>
+                <input id="login-email" type="email" autoComplete="email" value={email}
+                  onChange={(e) => setEmail(e.target.value)} placeholder="you@example.com" /></div>
+              <div><label htmlFor="login-password">Password</label>
+                <input id="login-password" type="password"
+                  autoComplete={tab === "signin" ? "current-password" : "new-password"}
+                  value={password} disabled={demo}
+                  placeholder={demo ? "Not needed in demo mode" : "At least 6 characters"}
+                  onChange={(e) => setPassword(e.target.value)} /></div>
+            </div>
+            {err && <p className="field-error" role="alert">{err}</p>}
+            {msg && <p className="muted" role="status">{msg}</p>}
+            {demo ? (
+              <button className="btn auth-primary" type="submit">
+                {returning ? "Continue to FitTrack AI →" : "Continue in demo mode →"}
+              </button>
+            ) : (
+              <>
+                <button className="btn auth-primary" type="submit" disabled={busy}>
+                  {busy ? "Please wait…" : tab === "signin" ? "Login →" : "Create account →"}
+                </button>
+                {tab === "signin" && (
+                  <button className="btn ghost" type="button" disabled={busy} onClick={forgot}
+                    style={{ width: "100%", marginTop: ".5rem" }}>Forgot password?</button>
+                )}
+              </>
+            )}
+          </form>
+
+          {!demo && (
+            <button className="btn secondary auth-primary" type="button"
+              onClick={() => onEnterDemo(name.trim(), email.trim())}>
+              Continue as guest (demo mode)
+            </button>
+          )}
+          <p className="muted" style={{ textAlign: "center", margin: ".8rem 0 0" }}>
+            Next step: your health profile (height, weight, target weight),
+            then you enter the app.
+          </p>
+          <div className="spread" style={{ marginTop: ".6rem" }}>
+            <span className="muted">Just want to look around?</span>
+            <button className="btn ghost small" onClick={() => {
+              replaceState(sampleState()); onEnterDemo("Sample User", "");
+            }}>Preview with sample data</button>
+          </div>
+        </div>
       </div>
-      {msg && <p className="muted" role="status">{msg}</p>}
-      <div className="row" style={{ marginTop: ".7rem" }}>
-        <button className="btn" disabled={busy || !email || !password} onClick={() => act(signIn)}>Sign in</button>
-        <button className="btn secondary" disabled={busy || !email || !password} onClick={() => act(signUp)}>Create account</button>
-        <button className="btn ghost" disabled={busy || !email}
-          onClick={async () => { setBusy(true); setMsg(await resetPassword(email)); setBusy(false); }}>
-          Forgot password?</button>
-      </div>
-    </div>
+    </section>
   );
 }
 
-function Landing() {
-  const { replaceState } = useStore();
+function SetupScreen({ demoName, onExit, onDone }:
+  { demoName: string; onExit: () => void; onDone: () => void }) {
+  const { mode, userEmail } = useStore();
   return (
-    <>
-      <section className="hero">
-        <h1>Track your food.<br />Understand your body.</h1>
-        <p>FitTrack AI helps you manage calories, weight, activity, water, sleep
-          and habits — built around Bangladeshi food, from rui fish curry and dal
-          to khichuri and tok doi.</p>
-        <div>
-          <span className="chip">49 Bangladeshi foods</span>
-          <span className="chip">Photo food scanner</span>
-          <span className="chip">Weight &amp; waist trends</span>
-          <span className="chip">Daily coach tips</span>
-        </div>
-      </section>
-      <AuthBox />
+    <section className="entry-shell">
+      <StepIndicator current={2} />
       <div className="card">
-        <h2>Set up your health profile</h2>
-        <p className="muted">We estimate your BMI, BMR, daily energy needs and a safe
-          calorie target. Estimates only — not medical advice.</p>
-        <ProfileForm />
-        <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: "1rem 0" }} />
-        <div className="spread">
-          <span className="muted">Just want to look around first?</span>
-          <button className="btn ghost" onClick={() => replaceState(sampleState())}>
-            Load sample data
-          </button>
-        </div>
+        <h1>Set up your health profile</h1>
+        <p className="muted">
+          {mode === "supabase" && userEmail
+            ? <>Signed in as <strong>{userEmail}</strong>. </>
+            : <>Demo mode — saved in this browser. </>}
+          Tell us your height, current weight and target weight and we&apos;ll
+          estimate your BMI, BMR, daily energy needs (TDEE) and a safe calorie
+          target. Estimates only — not medical advice.
+        </p>
+        <ProfileForm initialName={demoName} submitLabel="Enter FitTrack AI →" onSaved={onDone} />
+        <button className="btn ghost small" style={{ marginTop: ".8rem" }} onClick={onExit}>
+          ← Back to login
+        </button>
       </div>
-    </>
+    </section>
   );
 }
 
-function ProfileForm() {
+function ProfileForm({ initialName = "", submitLabel, onSaved }:
+  { initialName?: string; submitLabel?: string; onSaved?: () => void }) {
   const { state, setState } = useStore();
   const p = state.profile;
   const [f, setF] = useState({
-    name: p?.name ?? "", age: p?.age ?? 30, gender: p?.gender ?? "male",
+    name: p?.name ?? initialName, age: p?.age ?? 30, gender: p?.gender ?? "male",
     heightCm: p?.heightCm ?? 170, weightKg: p?.weightKg ?? 75,
     targetWeightKg: p?.targetWeightKg ?? 70, waistCm: p?.waistCm ?? "",
     activityLevel: p?.activityLevel ?? "Lightly active",
@@ -195,9 +388,14 @@ function ProfileForm() {
     dietaryPreferences: p?.dietaryPreferences ?? "", allergies: p?.allergies ?? "",
     waterTargetMl: p?.waterTargetMl ?? 2500, stepGoal: p?.stepGoal ?? 8000,
   });
-  const set = (k: string, v: string | number) => setF((s) => ({ ...s, [k]: v }));
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [saved, setSaved] = useState(false);
+  const set = (k: string, v: string | number) => {
+    setF((s) => ({ ...s, [k]: v })); setSaved(false);
+    setErrors((e) => ({ ...e, [k]: "" }));
+  };
   const profile: Profile = {
-    name: f.name || "Friend", age: Number(f.age), gender: f.gender as Profile["gender"],
+    name: f.name.trim(), age: Number(f.age), gender: f.gender as Profile["gender"],
     heightCm: Number(f.heightCm), weightKg: Number(f.weightKg),
     targetWeightKg: Number(f.targetWeightKg),
     waistCm: f.waistCm === "" ? null : Number(f.waistCm),
@@ -205,42 +403,55 @@ function ProfileForm() {
     dietaryPreferences: f.dietaryPreferences, allergies: f.allergies,
     waterTargetMl: Number(f.waterTargetMl), stepGoal: Number(f.stepGoal),
   };
-  const a = assess(profile);
+  const previewOk = Number(f.heightCm) > 0 && Number(f.weightKg) > 0 && Number(f.age) > 0;
+  const a = previewOk ? assess({ ...profile, name: profile.name || "Friend" }) : null;
+  const err = (k: string) => errors[k]
+    ? <p className="field-error" role="alert">{errors[k]}</p> : null;
   const num = (label: string, k: keyof typeof f, step = "1") => (
     <div><label htmlFor={`pf-${k}`}>{label}</label>
       <input id={`pf-${k}`} type="number" step={step} value={f[k] as number}
-        onChange={(e) => set(k, e.target.value)} /></div>
+        aria-invalid={Boolean(errors[k])}
+        onChange={(e) => set(k, e.target.value)} />{err(k)}</div>
   );
   return (
-    <form onSubmit={(e) => {
+    <form noValidate onSubmit={(e) => {
       e.preventDefault();
+      const found = validateProfile(f);
+      setErrors(found);
+      if (Object.keys(found).length) {
+        document.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
+        return;
+      }
       setState((s) => ({
         ...s, profile,
         measurements: s.measurements.length ? s.measurements
           : [{ id: uid(), date: today(), weightKg: profile.weightKg, waistCm: profile.waistCm }],
       }));
+      setSaved(true);
+      onSaved?.();
     }}>
       <div className="form-grid">
-        <div><label htmlFor="pf-name">Your name</label>
-          <input id="pf-name" value={f.name} onChange={(e) => set("name", e.target.value)} placeholder="e.g. Shariful" /></div>
-        {num("Age (years)", "age")}
-        <div><label htmlFor="pf-gender">Gender</label>
+        <div><label htmlFor="pf-name">Your name *</label>
+          <input id="pf-name" value={f.name} aria-invalid={Boolean(errors.name)}
+            onChange={(e) => set("name", e.target.value)} placeholder="e.g. Shariful" />{err("name")}</div>
+        {num("Age (years) *", "age")}
+        <div><label htmlFor="pf-gender">Gender *</label>
           <select id="pf-gender" value={f.gender} onChange={(e) => set("gender", e.target.value)}>
             <option value="male">Male</option><option value="female">Female</option>
             <option value="other">Other</option>
-          </select></div>
-        {num("Height (cm)", "heightCm")}
-        {num("Current weight (kg)", "weightKg", "0.1")}
-        {num("Target weight (kg)", "targetWeightKg", "0.1")}
+          </select>{err("gender")}</div>
+        {num("Height (cm) *", "heightCm")}
+        {num("Current weight (kg) *", "weightKg", "0.1")}
+        {num("Target weight (kg) *", "targetWeightKg", "0.1")}
         {num("Waist (cm, optional)", "waistCm", "0.1")}
-        <div><label htmlFor="pf-activity">Activity level</label>
+        <div><label htmlFor="pf-activity">Activity level *</label>
           <select id="pf-activity" value={f.activityLevel} onChange={(e) => set("activityLevel", e.target.value)}>
             {Object.keys(ACTIVITY_LEVELS).map((x) => <option key={x}>{x}</option>)}
-          </select></div>
-        <div><label htmlFor="pf-goal">Goal</label>
+          </select>{err("activityLevel")}</div>
+        <div><label htmlFor="pf-goal">Goal *</label>
           <select id="pf-goal" value={f.goal} onChange={(e) => set("goal", e.target.value)}>
             {GOALS.map((x) => <option key={x}>{x}</option>)}
-          </select></div>
+          </select>{err("goal")}</div>
         <div><label htmlFor="pf-diet">Dietary preferences</label>
           <input id="pf-diet" value={f.dietaryPreferences} onChange={(e) => set("dietaryPreferences", e.target.value)} placeholder="e.g. less spicy, no beef" /></div>
         <div><label htmlFor="pf-allergies">Allergies / restrictions</label>
@@ -248,18 +459,28 @@ function ProfileForm() {
         {num("Daily water target (ml)", "waterTargetMl", "100")}
         {num("Daily step goal", "stepGoal", "500")}
       </div>
-      <div className="grid grid3" style={{ margin: "1rem 0" }}>
-        <div className="stat"><div className="v">{r1(a.bmi)}</div><div className="l">BMI · {a.bmiLabel}</div></div>
-        <div className="stat"><div className="v">{r0(a.tdee)}</div><div className="l">Est. TDEE (kcal/day)</div></div>
-        <div className="stat"><div className="v">{r0(a.calorieTarget)}</div><div className="l">Calorie target (kcal)</div></div>
-      </div>
-      <p className="muted">
-        Estimated BMR {r0(a.bmr)} kcal · Protein {a.proteinTarget}g · Carbs {a.carbsTarget}g ·
-        Fat {a.fatTarget}g · Fibre {a.fibreTarget}g
-        {a.weeksToGoal ? ` · At a gentle pace, your goal is roughly ${a.weeksToGoal} weeks away.` : ""}
-        {" "}All values are estimates.
-      </p>
-      <button className="btn" type="submit">{p ? "Save profile" : "Start tracking"}</button>
+      {a ? (
+        <>
+          <div className="grid grid3" style={{ margin: "1rem 0" }}>
+            <div className="stat"><div className="v">{r1(a.bmi)}</div><div className="l">BMI · {a.bmiLabel}</div></div>
+            <div className="stat"><div className="v">{r0(a.tdee)}</div><div className="l">Est. TDEE (kcal/day)</div></div>
+            <div className="stat"><div className="v">{r0(a.calorieTarget)}</div><div className="l">Calorie target (kcal)</div></div>
+          </div>
+          <p className="muted">
+            Estimated BMR {r0(a.bmr)} kcal · Protein {a.proteinTarget}g · Carbs {a.carbsTarget}g ·
+            Fat {a.fatTarget}g · Fibre {a.fibreTarget}g
+            {a.weeksToGoal ? ` · At a gentle pace, your goal is roughly ${a.weeksToGoal} weeks away.` : ""}
+            {" "}All values are estimates.
+          </p>
+        </>
+      ) : (
+        <p className="muted" style={{ marginTop: "1rem" }}>
+          Enter your age, height and weight to preview BMI, TDEE and your calorie target.
+        </p>
+      )}
+      <button className="btn" type="submit">
+        {submitLabel ?? (p ? "Save profile" : "Start tracking")}</button>
+      {saved && !onSaved && <span className="muted" role="status" style={{ marginLeft: ".6rem" }}>Saved ✓</span>}
     </form>
   );
 }
@@ -294,6 +515,7 @@ function Dashboard({ go }: { go: (v: View) => void }) {
   });
   return (
     <>
+      <p className="eyebrow">Home · Dashboard</p>
       <h1>{tr(state.settings.language, "greeting")}, {p.name.split(" ")[0]} 👋</h1>
       <p className="muted">{new Date().toLocaleDateString(undefined,
         { weekday: "long", day: "numeric", month: "long" })} · Goal: {p.goal} ·
@@ -499,6 +721,7 @@ function Diary() {
   };
   return (
     <>
+      <p className="eyebrow">Diary</p>
       <h1>{tr(state.settings.language, "foodDiary")}</h1>
       <div className="card">
         <div className="form-grid">
@@ -570,6 +793,7 @@ function Scanner({ go }: { go: (v: View) => void }) {
   const fileData = useRef<string>("");
   const a = assess(state.profile!);
   const t = totals(state.entries, today());
+  const ai = aiStatus({ mode, signedIn: Boolean(userEmail) });
   const scanCalories = items.reduce((s, i) => s + (i.food.calories * i.grams) / 100, 0);
 
   const onFile = (file: File | undefined) => {
@@ -579,9 +803,9 @@ function Scanner({ go }: { go: (v: View) => void }) {
       const url = String(reader.result);
       setPreview(url);
       fileData.current = url.split(",")[1] ?? "";
-      setStatus(mode === "supabase" && userEmail
-        ? "Photo ready. Tap “Analyze with AI”, or add the items manually below."
-        : "Photo ready. AI analysis needs Supabase mode — confirm the items manually below (we never fake recognition).");
+      setStatus(ai === "connected"
+        ? "Photo ready. Tick consent, then tap “Analyze with AI” — or add the items manually below."
+        : "Photo ready. AI recognition is not connected in this deployment — confirm the items manually below (we never fake recognition).");
     };
     reader.readAsDataURL(file);
   };
@@ -595,10 +819,11 @@ function Scanner({ go }: { go: (v: View) => void }) {
         body: { image_base64: fileData.current, meal_category: meal },
       });
       if (error) throw error;
+      if (data?.error) throw new Error(String(data.error));
       const found: ScanItem[] = [];
       for (const d of data?.items ?? []) {
-        const food = FOODS.find((f) => f.name === d.name)
-          ?? FOODS.find((f) => f.name.toLowerCase().includes(String(d.name).toLowerCase()));
+        const food = allFoods(state).find((f) => f.name === d.name)
+          ?? allFoods(state).find((f) => f.name.toLowerCase().includes(String(d.name).toLowerCase()));
         if (food) found.push({
           food, grams: Math.round(d.estimated_grams) || food.servingGrams,
           confidence: d.confidence ?? null,
@@ -608,8 +833,11 @@ function Scanner({ go }: { go: (v: View) => void }) {
       setStatus(found.length
         ? "AI suggestions below — please check items and portions before saving."
         : "AI couldn't match items to the food database. Add them manually below.");
-    } catch {
-      setStatus("AI analysis unavailable (Edge Function or vision key not set up yet). Confirm items manually below.");
+    } catch (e) {
+      const code = e instanceof Error ? e.message : "";
+      setStatus(code === "vision_ai_not_configured"
+        ? "AI is connected to Supabase but the vision key is not set yet (VISION_AI_API_KEY secret). Confirm items manually below."
+        : "AI analysis unavailable right now (Edge Function not deployed, or the vision service failed). Confirm items manually below — nothing is lost.");
     } finally { setBusy(false); }
   };
 
@@ -624,39 +852,93 @@ function Scanner({ go }: { go: (v: View) => void }) {
 
   return (
     <>
+      <p className="eyebrow">Scanner · AI food recognition</p>
       <h1>Food scanner</h1>
-      <p className="muted">Photograph your meal, confirm what&apos;s on the plate, and save it to your diary.</p>
+      <p className="muted">Photograph your meal, let AI suggest what&apos;s on the plate,
+        confirm the portions, and save it to your diary.</p>
+
+      {ai === "connected" ? (
+        <div className="notice ok" role="status">
+          <strong>✦ AI scanner connected.</strong> Signed in as {userEmail} — photos
+          are analyzed by the <code>analyze-food-photo</code> Edge Function after
+          you tick consent. Results are suggestions: always confirm portions.
+        </div>
+      ) : ai === "needs-sign-in" ? (
+        <div className="notice" role="status">
+          <strong>AI scanner is set up but needs your account.</strong> You entered
+          as a guest, so automatic recognition is off. Exit guest mode in
+          Profile and log in with your account to enable AI analysis — or
+          confirm items manually below.
+        </div>
+      ) : (
+        <div className="notice" role="status">
+          <strong>AI scanner not connected in demo mode.</strong> This deployment
+          has no Supabase backend yet, so automatic food recognition is off and
+          we never fake it. You can still use the scanner fully with manual
+          item confirmation below.
+          <br /><strong>To enable AI:</strong> 1) create a Supabase project and run
+          the SQL migrations, 2) set <code>NEXT_PUBLIC_SUPABASE_URL</code> +{" "}
+          <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code> in Vercel, 3) deploy the{" "}
+          <code>analyze-food-photo</code> Edge Function and set the{" "}
+          <code>VISION_AI_API_KEY</code> secret. Full steps:{" "}
+          <code>docs/DEPLOYMENT.md</code> in the project.
+        </div>
+      )}
+
       <section className="card">
         <div className="form-grid">
           <div><label htmlFor="scan-meal">Meal</label>
             <select id="scan-meal" value={meal} onChange={(e) => setMeal(e.target.value as Meal)}>
               {MEALS.map((m) => <option key={m}>{m}</option>)}
             </select></div>
-          <div><label htmlFor="scan-photo">Meal photo</label>
-            <input id="scan-photo" ref={fileRef} type="file" accept="image/*" capture="environment"
-              onChange={(e) => onFile(e.target.files?.[0])} /></div>
+          <div><label>Remaining today</label>
+            <p style={{ margin: ".35rem 0" }}><strong>
+              {r0(Math.max(0, a.calorieTarget - t.calories))} kcal</strong>{" "}
+              <span className="muted">of {r0(a.calorieTarget)} kcal target</span></p></div>
         </div>
-        {preview && (
-          <div style={{ marginTop: "1rem" }}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
+
+        <label className="dropzone" htmlFor="scan-photo"
+          onDragOver={(e) => e.preventDefault()}
+          onDrop={(e) => { e.preventDefault(); onFile(e.dataTransfer.files?.[0]); }}>
+          {preview ? (
+            /* eslint-disable-next-line @next/next/no-img-element */
             <img className="preview" src={preview} alt="Your meal" />
-          </div>
+          ) : (
+            <>
+              <span className="dropzone-icon" aria-hidden>📷</span>
+              <strong>Tap to take / upload a meal photo</strong>
+              <span className="muted">or drag &amp; drop it here — rice, fish curry,
+                dal, sabzi, anything on your plate</span>
+            </>
+          )}
+        </label>
+        <input id="scan-photo" ref={fileRef} type="file" accept="image/*"
+          capture="environment" style={{ display: "none" }}
+          onChange={(e) => onFile(e.target.files?.[0])} />
+        {preview && (
+          <button className="btn ghost small" style={{ marginTop: ".5rem" }}
+            onClick={() => fileRef.current?.click()}>Use a different photo</button>
         )}
         {status && <p className="muted" role="status">{status}</p>}
-        {mode === "supabase" && userEmail && preview && (
-          <>
-            <label className="check" style={{ color: "var(--ink)", fontSize: ".95rem" }}>
-              <input type="checkbox" checked={state.settings.aiConsent}
-                onChange={(e) => setState((st) => ({ ...st, settings: { ...st.settings, aiConsent: e.target.checked } }))} />
-              I consent to sending this photo to the AI vision service for analysis.
-              It is used only to identify foods in this meal.
-            </label>
-            <button className="btn" disabled={busy || !state.settings.aiConsent} onClick={analyze}>
-              {busy ? "Analyzing…" : "✦ Analyze with AI"}
-            </button>
-            {!state.settings.aiConsent && <p className="muted">Tick consent to enable AI analysis, or confirm items manually below — manual always works.</p>}
-          </>
-        )}
+
+        <label className="check" style={{ color: "var(--ink)", fontSize: ".95rem" }}>
+          <input type="checkbox" disabled={ai !== "connected"}
+            checked={state.settings.aiConsent}
+            onChange={(e) => setState((st) => ({ ...st, settings: { ...st.settings, aiConsent: e.target.checked } }))} />
+          I consent to sending this photo to the AI vision service for analysis.
+          It is used only to identify foods in this meal.
+        </label>
+        <button className="btn auth-primary" disabled={busy || ai !== "connected" || !preview || !state.settings.aiConsent}
+          onClick={analyze}>
+          {busy ? "Analyzing your meal…" : "✦ Analyze with AI"}
+        </button>
+        <p className="muted" style={{ marginBottom: 0 }}>
+          {ai !== "connected"
+            ? "Analyze with AI activates once Supabase + the vision key are connected (see above). Manual confirmation below always works."
+            : !preview ? "Add a meal photo first, then analyze."
+            : !state.settings.aiConsent ? "Tick consent above to enable AI analysis, or confirm items manually below."
+            : "AI will suggest items, portions and confidence — you confirm before anything is saved."}
+        </p>
         <div className="notice" style={{ marginTop: "1rem", marginBottom: 0 }}>
           Estimates only: a photo cannot reliably determine exact weight, cooking oil,
           or hidden ingredients. Always confirm portions before saving.
@@ -680,7 +962,9 @@ function Scanner({ go }: { go: (v: View) => void }) {
                       Lighter alternative: {alternativeFor(i.food)!.name}
                       {" "}({r0(alternativeFor(i.food)!.calories)} vs {r0(i.food.calories)} kcal/100g)</span></>}
                     <br /><span className="muted">
-                      ≈{r0((i.food.calories * i.grams) / 100)} kcal
+                      P {r1((i.food.protein * i.grams) / 100)}g · C {r1((i.food.carbs * i.grams) / 100)}g ·
+                      F {r1((i.food.fat * i.grams) / 100)}g · Fibre {r1((i.food.fibre * i.grams) / 100)}g
+                      <br />≈{r0((i.food.calories * i.grams) / 100)} kcal
                       (likely {r0((i.food.calories * i.grams) / 100 * 0.8)}–
                       {r0((i.food.calories * i.grams) / 100 * 1.25)} kcal)</span></span>
                   <span className="row">
@@ -701,7 +985,7 @@ function Scanner({ go }: { go: (v: View) => void }) {
               {scanCalories > a.calorieTarget - t.calories
                 ? " — consider a smaller rice portion or saving part for later."
                 : " — this fits your day."}</span></p>
-            <button className="btn" onClick={save}>Save to {meal}</button>
+            <button className="btn" onClick={save}>Save to diary ({meal})</button>
           </>
         )}
       </section>
@@ -789,6 +1073,7 @@ function Activity() {
   };
   return (
     <>
+      <p className="eyebrow">Activity</p>
       <h1>Activity</h1>
       <div className="card"><label htmlFor="activity-date">Date (history)</label>
         <input id="activity-date" type="date" value={date} max={today()} onChange={(e) => setDate(e.target.value)} />
@@ -951,6 +1236,7 @@ function Progress() {
   const points = ms.map((m, i) => `${x(i)},${y(m.weightKg)}`).join(" ");
   return (
     <>
+      <p className="eyebrow">Progress</p>
       <h1>Progress</h1>
       <section className="card">
         <div className="grid grid3">
@@ -1135,6 +1421,7 @@ function Coach() {
   ].filter((i) => i.when);
   return (
     <>
+      <p className="eyebrow">Coach</p>
       <h1>Your coach</h1>
       <section className="card">
         <h2>Where you stand today</h2>
@@ -1270,8 +1557,8 @@ function CoachExtras({ remaining, proteinLeft }: { remaining: number; proteinLef
   );
 }
 
-function ProfilePage() {
-  const { state, replaceState, mode, syncStatus, deleteAllData } = useStore();
+function ProfilePage({ onExit }: { onExit: () => void }) {
+  const { state, replaceState, mode, syncStatus, deleteAllData, userEmail } = useStore();
   const p = state.profile!;
   const a = assess(p);
   const [dataMsg, setDataMsg] = useState<string | null>(null);
@@ -1287,8 +1574,22 @@ function ProfilePage() {
   };
   return (
     <>
+      <p className="eyebrow">Profile</p>
       <h1>Profile &amp; settings</h1>
-      <AuthBox />
+      <section className="card spread">
+        <span>
+          {mode === "supabase" && userEmail
+            ? <>Signed in as <strong>{userEmail}</strong></>
+            : <><strong>Demo mode</strong> — you entered as a guest; data is saved in this browser.</>}
+          <br /><span className="muted">{syncStatus}</span>
+        </span>
+        <button className="btn secondary small" onClick={onExit}>
+          {mode === "supabase" && userEmail ? "Log out" : "Exit demo / switch account"}
+        </button>
+      </section>
+      <p className="muted">Logging out returns you to the login screen. Your
+        {mode === "demo" ? " demo data stays saved in this browser" : " account data stays saved in Supabase"}
+        {" "}— log back in any time to continue.</p>
       <section className="card">
         <h2>Your targets (estimates)</h2>
         <div className="grid grid3">
@@ -1306,7 +1607,7 @@ function ProfilePage() {
         <h2>Data</h2>
         <div className="row">
           <button className="btn ghost" onClick={() => download("fittrack-export.json",
-            JSON.stringify({ app: "FitTrack AI", version: "1.1.0", exportedAt: new Date().toISOString(), state }, null, 2),
+            JSON.stringify({ app: "FitTrack AI", version: "1.2.0", exportedAt: new Date().toISOString(), state }, null, 2),
             "application/json")}>⬇ Export my data (JSON)</button>
           <label className="btn ghost" style={{ cursor: "pointer" }}>
             ⬆ Import JSON
@@ -1316,13 +1617,14 @@ function ProfilePage() {
           <button className="btn ghost" onClick={() => replaceState(sampleState())}>
             Load sample data</button>
           <button className="btn danger" onClick={() => {
-            if (confirm("Reset all FitTrack AI data? This cannot be undone."))
-              replaceState(EMPTY_STATE);
+            if (confirm("Reset all FitTrack AI data? This cannot be undone.")) {
+              replaceState(EMPTY_STATE); onExit();
+            }
           }}>Reset all data</button>
           <button className="btn danger" onClick={async () => {
             if (!confirm("Delete ALL your FitTrack AI data" + (mode === "supabase" ? " and your account" : "") + "? This cannot be undone.")) return;
             const err = await deleteAllData();
-            setDataMsg(err ?? "All data deleted.");
+            if (err) setDataMsg(err); else onExit();
           }}>Delete my data{mode === "supabase" ? " & account" : ""}</button>
         </div>
         {dataMsg && <p className="muted" role="status">{dataMsg}</p>}
